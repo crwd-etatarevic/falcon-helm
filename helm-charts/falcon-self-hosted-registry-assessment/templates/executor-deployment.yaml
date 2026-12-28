@@ -17,6 +17,7 @@ spec:
     {{- include "ra-self-hosted.labels-executor" . | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/executor-configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/executor-secret.yaml") . | sha256sum }}
 {{ if .Values.executor.podAnnotations -}}
 {{- .Values.executor.podAnnotations | indent 8 -}}
 {{- end }}
@@ -51,11 +52,17 @@ spec:
             {{ if not .Values.crowdstrikeConfig.clientSecretRef }}
             {{- if .Values.crowdstrikeConfig.clientID }}
             - name: "CLIENT_ID"
-              value: {{ .Values.crowdstrikeConfig.clientID }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
+                  key: CLIENT_ID
             {{- end }}
             {{- if .Values.crowdstrikeConfig.clientSecret }}
             - name: "CLIENT_SECRET"
-              value: {{ .Values.crowdstrikeConfig.clientSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
+                  key: CLIENT_SECRET
             {{- end }}
             {{- end }}
             - name: "STORAGE_ENGINE"
@@ -133,9 +140,13 @@ spec:
               value: {{ .value }}
             {{- end }}
             {{- end }}
-          {{ if (or .Values.registryConfigs .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}} 
+          {{ if (or .Values.registryConfigs (include "ra-self-hosted-executor.proxy-enabled" .) .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}} 
           envFrom:
             {{- if .Values.registryConfigs }}
+            - secretRef:
+                name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
+            {{- end }}
+            {{- if include "ra-self-hosted-executor.proxy-enabled" . }}
             - configMapRef:
                 name: {{ include "ra-self-hosted-executor.fullname" . }}
             {{- end }}
@@ -185,11 +196,17 @@ spec:
             {{ if not .Values.crowdstrikeConfig.clientSecretRef }}
             {{- if .Values.crowdstrikeConfig.clientID }}
             - name: "CLIENT_ID"
-              value: {{ .Values.crowdstrikeConfig.clientID }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
+                  key: CLIENT_ID
             {{- end }}
             {{- if .Values.crowdstrikeConfig.clientSecret }}
             - name: "CLIENT_SECRET"
-              value: {{ .Values.crowdstrikeConfig.clientSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
+                  key: CLIENT_SECRET
             {{- end }}
             {{- end }}
             - name: "STORAGE_ENGINE"
@@ -267,9 +284,13 @@ spec:
               value: {{ .value }}
             {{- end }}
             {{- end }}
-          {{ if (or .Values.registryConfigs .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}}
+          {{ if (or .Values.registryConfigs (include "ra-self-hosted-executor.proxy-enabled" .) .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}}
           envFrom:
             {{- if .Values.registryConfigs }}
+            - secretRef:
+                name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
+            {{- end }}
+            {{- if include "ra-self-hosted-executor.proxy-enabled" . }}
             - configMapRef:
                 name: {{ include "ra-self-hosted-executor.fullname" . }}
             {{- end }}

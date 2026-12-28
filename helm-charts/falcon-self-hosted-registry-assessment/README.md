@@ -248,6 +248,8 @@ crowdstrikeConfig:
   clientSecret: "aabbccddee112233445566aabbccddee11223344"
 ```
 
+Values-supplied credentials (`clientID`, `clientSecret`, and `registryConfigs` credentials) are stored in a chart-managed Kubernetes Secret, not in a ConfigMap or plaintext pod environment values.
+
 | Parameter                           |           | Description                                                                                           | Default   |
 |:------------------------------------|-----------|:------------------------------------------------------------------------------------------------------|:----------|
 | `crowdstrikeConfig.clientID`        | required  | The client ID used to authenticate the self-hosted registry assessment service with CrowdStrike.      | ""        |
