@@ -193,6 +193,214 @@ else
     bash -c "! any=\$('${YQ}' 'select(.kind==\"ConfigMap\" or .kind==\"Secret\") | ((.data // {}) | has(\"REGISTRY_CREDENTIALS\")) or ((.stringData // {}) | has(\"REGISTRY_CREDENTIALS\"))' '${EMPTY}' | grep -c '^true\$') && [ \"\$any\" -eq 0 ]"
 fi
 
+########################################################################
+# Extended combinations
+########################################################################
+yqv() { # yqv <file> <expr>: yq output minus document separators and blank lines
+  "${YQ}" "$2" "$1" | grep -v -e '^---$' -e '^$'
+}
+eq() { # eq <description> <actual> <expected>
+  if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi
+}
+render_must() { # render_must <label> <outfile> [helm args...]: render or record a failure
+  local label="$1" out="$2"; shift 2
+  if render "${out}" "$@"; then return 0; fi
+  fail "[${label}] helm template failed"; cat "${out}.err" >&2
+  return 1
+}
+env_names() { yqv "$1" "${SS_SEL} | $(container_path "$2") | .env[]? | .name"; }
+envfrom_names() { # envfrom_names <file> <container> <secretRef|configMapRef>
+  yqv "$1" "${SS_SEL} | $(container_path "$2") | .envFrom[]? | .$3.name | select(. != null)"
+}
+all_secret_keys() { # sorted, space-joined keys across every rendered Secret
+  yqv "$1" 'select(.kind=="Secret") | ((.data // {}) + (.stringData // {})) | keys | .[]' | sort | tr '\n' ' ' | sed 's/ $//'
+}
+configmap_keys() { # configmap_keys <file> <name>
+  yqv "$1" "select(.kind==\"ConfigMap\" and .metadata.name==\"$2\") | (.data // {}) | keys | .[]" | sort | tr '\n' ' ' | sed 's/ $//'
+}
+count_kind() { yqv "$1" "select(.kind==\"$2\") | .metadata.name" | wc -l | tr -d ' '; }
+ann() { yqv "$1" "${SS_SEL} | .spec.template.metadata.annotations[\"$2\"]"; }
+secret_key_env_ref() { # secret_key_env_ref <file> <container> <var>: "<secret>/<key>" of the env secretKeyRef
+  yqv "$1" "${SS_SEL} | $(container_path "$2") | .env[]? | select(.name==\"$3\") | .valueFrom.secretKeyRef | .name + \"/\" + .key"
+}
+chart_cm_rendered() { [ "$(yqv "$1" "select(.kind==\"ConfigMap\" and .metadata.name==\"$2\") | .metadata.name" | wc -l | tr -d ' ')" -ge 1 ]; }
+
+PROXY_HTTP='http://proxyuser:proxypass@proxy.example:3128'
+PROXY_HTTPS='http://proxyuser:proxypass@proxy.example:3129'
+PROXY_NO='localhost,.cluster.local'
+PROXY_NO_SET='localhost\,.cluster.local'
+
+echo "== 6. proxyConfig set: ConfigMap renders with proxy keys only; no credentials in it =="
+PXY="${TMP}/proxy.yaml"
+if render_must 6 "${PXY}" --set "registryConfigs[0].credentials.password=${REG_PASSWORD_VAL}" \
+     --set "proxyConfig.HTTP_PROXY=${PROXY_HTTP}" --set "proxyConfig.HTTPS_PROXY=${PROXY_HTTPS}" --set "proxyConfig.NO_PROXY=${PROXY_NO_SET}"; then
+  for c in "${CONTAINERS[@]}"; do
+    cms="$(envfrom_names "${PXY}" "${c}" configMapRef)"
+    if [ -z "${cms}" ]; then
+      fail "[6] ${c}: no envFrom.configMapRef with proxy values set"
+    else
+      dangling=0
+      while IFS= read -r cm; do
+        chart_cm_rendered "${PXY}" "${cm}" || { fail "[6] ${c}: envFrom.configMapRef '${cm}' is not rendered"; dangling=1; }
+      done <<<"${cms}"
+      [ "${dangling}" -eq 0 ] && pass "[6] ${c}: envFrom.configMapRef present and rendered"
+    fi
+    eq "[6] ${c}: credentials Secret still wired via envFrom.secretRef" \
+      "$(envfrom_names "${PXY}" "${c}" secretRef | grep -c -- '-credentials$')" "1"
+  done
+  PXY_CM="$(envfrom_names "${PXY}" executor configMapRef | head -n1)"
+  eq "[6] ConfigMap data keys are exactly the proxy keys" "$(configmap_keys "${PXY}" "${PXY_CM}")" "HTTPS_PROXY HTTP_PROXY NO_PROXY"
+  eq "[6] ConfigMap HTTP_PROXY value rendered" "$(yqv "${PXY}" "select(.kind==\"ConfigMap\" and .metadata.name==\"${PXY_CM}\") | .data.HTTP_PROXY")" "${PROXY_HTTP}"
+  eq "[6] ConfigMap NO_PROXY value rendered" "$(yqv "${PXY}" "select(.kind==\"ConfigMap\" and .metadata.name==\"${PXY_CM}\") | .data.NO_PROXY")" "${PROXY_NO}"
+  "${YQ}" 'select(.kind=="ConfigMap")' "${PXY}" >"${TMP}/proxy-cms.yaml"
+  check "[6] registry password not in any ConfigMap" bash -c "! grep -qF -- '${REG_PASSWORD_VAL}' '${TMP}/proxy-cms.yaml'"
+  check "[6] clientSecret not in any ConfigMap" bash -c "! grep -qF -- '${CLIENT_SECRET_VAL}' '${TMP}/proxy-cms.yaml'"
+  eq "[6] credentials Secret still holds CLIENT_ID CLIENT_SECRET REGISTRY_CREDENTIALS" "$(all_secret_keys "${PXY}")" "CLIENT_ID CLIENT_SECRET REGISTRY_CREDENTIALS"
+  for c in "${CONTAINERS[@]}"; do
+    for var in CLIENT_ID CLIENT_SECRET; do
+      lit="$(yqv "${PXY}" "${SS_SEL} | $(container_path "${c}") | .env[] | select(.name==\"${var}\") | .value // \"\"")"
+      eq "[6] ${c}: ${var} still has no literal value with proxy set" "${lit}" ""
+    done
+  done
+fi
+
+PXY1="${TMP}/proxy-one.yaml"
+if render_must 6 "${PXY1}" --set "proxyConfig.NO_PROXY=${PROXY_NO_SET}"; then
+  cm1="$(envfrom_names "${PXY1}" executor configMapRef | head -n1)"
+  eq "[6] only NO_PROXY set: ConfigMap holds only NO_PROXY" "$(configmap_keys "${PXY1}" "${cm1}")" "NO_PROXY"
+fi
+
+PXYONLY="${TMP}/proxy-only.yaml"
+if render_must 6 "${PXYONLY}" --set crowdstrikeConfig.clientID= --set crowdstrikeConfig.clientSecret= --set-json 'registryConfigs=[]' \
+     --set "proxyConfig.HTTP_PROXY=${PROXY_HTTP}"; then
+  eq "[6] proxy only: no Secret rendered" "$(count_kind "${PXYONLY}" Secret)" "0"
+  for c in "${CONTAINERS[@]}"; do
+    eq "[6] proxy only: ${c} has configMapRef" "$(envfrom_names "${PXYONLY}" "${c}" configMapRef | grep -c .)" "1"
+    eq "[6] proxy only: ${c} has no secretRef" "$(envfrom_names "${PXYONLY}" "${c}" secretRef | grep -c .)" "0"
+    eq "[6] proxy only: ${c} has no CLIENT_* env" "$(env_names "${PXYONLY}" "${c}" | grep -c -e '^CLIENT_ID$' -e '^CLIENT_SECRET$')" "0"
+  done
+fi
+
+echo "== 7. Partial credentials: clientID only / clientSecret only / neither =="
+partial_case() { # partial_case <label> <present-var> <absent-var> <expected-value> helm-args...
+  local label="$1" present="$2" absent="$3" want="$4"; shift 4
+  local f="${TMP}/partial-${label}.yaml"
+  render_must 7 "${f}" --set-json 'registryConfigs=[]' "$@" || return
+  eq "[7] ${label}: Secret holds only ${present}" "$(all_secret_keys "${f}")" "${present}"
+  for c in "${CONTAINERS[@]}"; do
+    eq "[7] ${label}: ${c} has ${present} env" "$(env_names "${f}" "${c}" | grep -c "^${present}\$")" "1"
+    eq "[7] ${label}: ${c} has no ${absent} env" "$(env_names "${f}" "${c}" | grep -c "^${absent}\$")" "0"
+    ref="$(secret_key_env_ref "${f}" "${c}" "${present}")"
+    sname="${ref%/*}"
+    if secret_has_key "${f}" "${sname}" "${present}"; then pass "[7] ${label}: ${c} ${present} secretKeyRef resolves to a rendered Secret key"; else fail "[7] ${label}: ${c} ${present} secretKeyRef '${ref}' does not resolve"; fi
+    eq "[7] ${label}: ${c} ${present} has no literal value" "$(yqv "${f}" "${SS_SEL} | $(container_path "${c}") | .env[] | select(.name==\"${present}\") | .value // \"\"")" ""
+  done
+  eq "[7] ${label}: ${present} value in Secret" "$(secret_key_value "${f}" "$(secret_key_env_ref "${f}" executor "${present}" | sed 's#/.*##')" "${present}")" "${want}"
+}
+partial_case clientID-only CLIENT_ID CLIENT_SECRET "${CLIENT_ID_VAL}" --set crowdstrikeConfig.clientSecret=
+partial_case clientSecret-only CLIENT_SECRET CLIENT_ID "${CLIENT_SECRET_VAL}" --set crowdstrikeConfig.clientID=
+
+NOCRED="${TMP}/nocred.yaml"
+if render_must 7 "${NOCRED}" --set crowdstrikeConfig.clientID= --set crowdstrikeConfig.clientSecret= --set-json 'registryConfigs=[]'; then
+  eq "[7] no credentials, no registries: no Secret rendered" "$(count_kind "${NOCRED}" Secret)" "0"
+  for c in "${CONTAINERS[@]}"; do
+    eq "[7] no credentials: ${c} has no envFrom.secretRef" "$(envfrom_names "${NOCRED}" "${c}" secretRef | grep -c .)" "0"
+    eq "[7] no credentials: ${c} has no CLIENT_* env" "$(env_names "${NOCRED}" "${c}" | grep -c -e '^CLIENT_ID$' -e '^CLIENT_SECRET$')" "0"
+  done
+fi
+
+echo "== 8. executor.additionalSecretEnvFrom / additionalCMEnvFrom =="
+ADD_ARGS=(--set-json 'executor.additionalSecretEnvFrom=[{"name":"extra-secret","optional":true}]'
+          --set-json 'executor.additionalCMEnvFrom=[{"name":"extra-cm","optional":true}]')
+ADD="${TMP}/additional.yaml"
+if render_must 8 "${ADD}" "${ADD_ARGS[@]}"; then
+  for c in "${CONTAINERS[@]}"; do
+    eq "[8] ${c}: additionalSecretEnvFrom rendered as secretRef" "$(envfrom_names "${ADD}" "${c}" secretRef | grep -cx 'extra-secret')" "1"
+    eq "[8] ${c}: additionalCMEnvFrom rendered as configMapRef" "$(envfrom_names "${ADD}" "${c}" configMapRef | grep -cx 'extra-cm')" "1"
+    eq "[8] ${c}: chart credentials secretRef still present" "$(envfrom_names "${ADD}" "${c}" secretRef | grep -c -- '-credentials$')" "1"
+    eq "[8] ${c}: additionalSecretEnvFrom optional flag kept" "$(yqv "${ADD}" "${SS_SEL} | $(container_path "${c}") | .envFrom[] | select(.secretRef.name==\"extra-secret\") | .secretRef.optional")" "true"
+  done
+fi
+ADD2="${TMP}/additional-only.yaml"
+if render_must 8 "${ADD2}" --set crowdstrikeConfig.clientID= --set crowdstrikeConfig.clientSecret= --set-json 'registryConfigs=[]' "${ADD_ARGS[@]}"; then
+  for c in "${CONTAINERS[@]}"; do
+    eq "[8] extras only: ${c} envFrom is exactly extra-secret + extra-cm" \
+      "$(envfrom_names "${ADD2}" "${c}" secretRef | tr '\n' ' ')|$(envfrom_names "${ADD2}" "${c}" configMapRef | tr '\n' ' ')" "extra-secret |extra-cm "
+  done
+fi
+
+echo "== 9. tls.enable: credential handling unchanged =="
+TLS="${TMP}/tls.yaml"
+if render_must 9 "${TLS}" --set tls.enable=true --set "registryConfigs[0].credentials.password=${REG_PASSWORD_VAL}"; then
+  check "[9] tls volume rendered" bash -c "grep -q 'secretName: shra-tls' '${TLS}'"
+  eq "[9] credentials Secret holds CLIENT_ID CLIENT_SECRET REGISTRY_CREDENTIALS" "$(all_secret_keys "${TLS}")" "CLIENT_ID CLIENT_SECRET REGISTRY_CREDENTIALS"
+  "${YQ}" 'select(.kind != "Secret")' "${TLS}" >"${TMP}/tls-nonsecret.yaml"
+  check "[9] registry password not in any non-Secret object" bash -c "! grep -qF -- '${REG_PASSWORD_VAL}' '${TMP}/tls-nonsecret.yaml'"
+  check "[9] clientSecret not in any non-Secret object" bash -c "! grep -qF -- '${CLIENT_SECRET_VAL}' '${TMP}/tls-nonsecret.yaml'"
+  for c in "${CONTAINERS[@]}"; do
+    for var in CLIENT_ID CLIENT_SECRET; do
+      eq "[9] ${c}: ${var} uses secretKeyRef" "$(secret_key_env_ref "${TLS}" "${c}" "${var}")" "shra-executor-credentials/${var}"
+    done
+    eq "[9] ${c}: envFrom.secretRef to credentials Secret" "$(envfrom_names "${TLS}" "${c}" secretRef | grep -c -- '-credentials$')" "1"
+  done
+fi
+
+echo "== 10. clientSecretRef together with registryConfigs =="
+RR="${TMP}/ref-registry.yaml"
+if render_must 10 "${RR}" --set crowdstrikeConfig.clientSecretRef=my-secret --set "registryConfigs[0].credentials.password=${REG_PASSWORD_VAL}"; then
+  eq "[10] chart Secret holds only REGISTRY_CREDENTIALS" "$(all_secret_keys "${RR}")" "REGISTRY_CREDENTIALS"
+  check "[10] clientSecret value not rendered anywhere" bash -c "! grep -qF -- '${CLIENT_SECRET_VAL}' '${RR}'"
+  for c in "${CONTAINERS[@]}"; do
+    eq "[10] ${c}: no CLIENT_* env entries" "$(env_names "${RR}" "${c}" | grep -c -e '^CLIENT_ID$' -e '^CLIENT_SECRET$')" "0"
+    eq "[10] ${c}: envFrom.secretRef my-secret present" "$(envfrom_names "${RR}" "${c}" secretRef | grep -cx 'my-secret')" "1"
+    eq "[10] ${c}: envFrom.secretRef to chart credentials Secret present" "$(envfrom_names "${RR}" "${c}" secretRef | grep -c -- '-credentials$')" "1"
+  done
+  val="$(secret_key_value "${RR}" shra-executor-credentials REGISTRY_CREDENTIALS)"
+  if printf '%s' "${val}" | grep -qF -- "${REG_PASSWORD_VAL}"; then pass "[10] chart Secret REGISTRY_CREDENTIALS carries the registry password"; else fail "[10] chart Secret REGISTRY_CREDENTIALS missing the registry password"; fi
+fi
+
+echo "== 11. checksum/secret and checksum/config track credential and proxy values =="
+BASE_ARGS=(--set "registryConfigs[0].credentials.password=${REG_PASSWORD_VAL}")
+CS_BASE="${TMP}/cs-base.yaml"; CS_BASE2="${TMP}/cs-base2.yaml"
+render_must 11 "${CS_BASE}" "${BASE_ARGS[@]}" && render_must 11 "${CS_BASE2}" "${BASE_ARGS[@]}" || true
+SEC0="$(ann "${CS_BASE}" checksum/secret)"; CFG0="$(ann "${CS_BASE}" checksum/config)"
+check "[11] checksum/secret is a sha256 hex digest" bash -c "[[ '${SEC0}' =~ ^[0-9a-f]{64}\$ ]]"
+check "[11] checksum/config is a sha256 hex digest" bash -c "[[ '${CFG0}' =~ ^[0-9a-f]{64}\$ ]]"
+eq "[11] identical values: checksum/secret stable" "$(ann "${CS_BASE2}" checksum/secret)" "${SEC0}"
+eq "[11] identical values: checksum/config stable" "$(ann "${CS_BASE2}" checksum/config)" "${CFG0}"
+
+checksum_case() { # checksum_case <label> <secret: changed|same> <config: changed|same> helm-args...
+  local label="$1" wsec="$2" wcfg="$3"; shift 3
+  local f="${TMP}/cs-${label}.yaml"
+  render_must 11 "${f}" "${BASE_ARGS[@]}" "$@" || return
+  local s c; s="$(ann "${f}" checksum/secret)"; c="$(ann "${f}" checksum/config)"
+  if [ "${wsec}" = changed ]; then
+    [ -n "${s}" ] && [ "${s}" != "${SEC0}" ] && pass "[11] ${label}: checksum/secret changes" || fail "[11] ${label}: checksum/secret did not change"
+  else
+    [ -n "${s}" ] && [ "${s}" = "${SEC0}" ] && pass "[11] ${label}: checksum/secret unchanged" || fail "[11] ${label}: checksum/secret unexpectedly changed"
+  fi
+  if [ "${wcfg}" = changed ]; then
+    [ -n "${c}" ] && [ "${c}" != "${CFG0}" ] && pass "[11] ${label}: checksum/config changes" || fail "[11] ${label}: checksum/config did not change"
+  else
+    [ -n "${c}" ] && [ "${c}" = "${CFG0}" ] && pass "[11] ${label}: checksum/config unchanged" || fail "[11] ${label}: checksum/config unexpectedly changed"
+  fi
+}
+checksum_case clientSecret-change changed same --set crowdstrikeConfig.clientSecret=rotated-secret-value
+checksum_case clientID-change changed same --set crowdstrikeConfig.clientID=rotated-client-id
+checksum_case registry-password-change changed same --set "registryConfigs[0].credentials.password=${REG_PASSWORD_VAL}-rotated"
+checksum_case registry-username-change changed same --set "registryConfigs[0].credentials.username=otherUser"
+checksum_case clientSecretRef-set changed same --set crowdstrikeConfig.clientSecretRef=my-secret
+checksum_case proxy-added same changed --set "proxyConfig.HTTP_PROXY=${PROXY_HTTP}"
+checksum_case no-proxy-secret-untouched-by-additionalEnv same same --set-json 'executor.additionalEnv=[{"name":"X","value":"1"}]'
+
+CS_PA="${TMP}/cs-proxyA.yaml"; CS_PB="${TMP}/cs-proxyB.yaml"
+if render_must 11 "${CS_PA}" "${BASE_ARGS[@]}" --set "proxyConfig.HTTP_PROXY=${PROXY_HTTP}" && \
+   render_must 11 "${CS_PB}" "${BASE_ARGS[@]}" --set "proxyConfig.HTTP_PROXY=${PROXY_HTTP}-changed"; then
+  a="$(ann "${CS_PA}" checksum/config)"; b="$(ann "${CS_PB}" checksum/config)"
+  [ -n "${a}" ] && [ "${a}" != "${b}" ] && pass "[11] proxy value change: checksum/config changes" || fail "[11] proxy value change: checksum/config did not change"
+  eq "[11] proxy value change: checksum/secret unchanged" "$(ann "${CS_PB}" checksum/secret)" "$(ann "${CS_PA}" checksum/secret)"
+fi
+
 echo
 echo "passed=${PASSES} failed=${FAILURES}"
 [ "${FAILURES}" -eq 0 ]
