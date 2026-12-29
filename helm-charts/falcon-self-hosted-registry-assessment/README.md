@@ -1620,6 +1620,8 @@ There are three environment variables you can set for the executor by configurin
 | `proxyConfig.HTTPS_PROXY`                 |   | Proxy URL for HTTPS requests unless overridden by NO_PROXY.                                                   | ""          |
 | `proxyConfig.NO_PROXY`                    |   | Hosts to exclude from proxying. Provide as a string of comma-separated values.                                | ""          |
 
+Proxy values set through `proxyConfig` are stored in the chart-managed credentials Kubernetes Secret, not in a ConfigMap, because proxy URLs can embed credentials.
+
 #### Option 2. Set proxy values with Kubernetes secrets or configmaps
 
 You can use existing Kubernetes secrets or configmaps to provide proxy environment variables. This is useful when you want to manage proxy settings separately from the Helm chart deployment.

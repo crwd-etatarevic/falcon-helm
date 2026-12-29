@@ -39,6 +39,10 @@ If release name contains chart name it will be used as a full name.
 {{- if or .Values.proxyConfig.HTTP_PROXY .Values.proxyConfig.HTTPS_PROXY .Values.proxyConfig.NO_PROXY -}}true{{- end -}}
 {{- end -}}
 
+{{- define "ra-self-hosted-executor.secret-envfrom-enabled" -}}
+{{- if or .Values.registryConfigs (include "ra-self-hosted-executor.proxy-enabled" .) -}}true{{- end -}}
+{{- end -}}
+
 {{- define "ra-self-hosted-job-controller.fullname" -}}
 {{- printf "%s-%s" (include "ra-self-hosted.fullname" .) "job-controller" | trunc 52 | trimSuffix "-" }}
 {{- end -}}

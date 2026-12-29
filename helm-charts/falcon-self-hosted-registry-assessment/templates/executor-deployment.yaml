@@ -16,7 +16,6 @@ spec:
       labels:
     {{- include "ra-self-hosted.labels-executor" . | nindent 8 }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/executor-configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/executor-secret.yaml") . | sha256sum }}
 {{ if .Values.executor.podAnnotations -}}
 {{- .Values.executor.podAnnotations | indent 8 -}}
@@ -140,15 +139,11 @@ spec:
               value: {{ .value }}
             {{- end }}
             {{- end }}
-          {{ if (or .Values.registryConfigs (include "ra-self-hosted-executor.proxy-enabled" .) .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}} 
+          {{ if (or (include "ra-self-hosted-executor.secret-envfrom-enabled" .) .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}} 
           envFrom:
-            {{- if .Values.registryConfigs }}
+            {{- if include "ra-self-hosted-executor.secret-envfrom-enabled" . }}
             - secretRef:
                 name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
-            {{- end }}
-            {{- if include "ra-self-hosted-executor.proxy-enabled" . }}
-            - configMapRef:
-                name: {{ include "ra-self-hosted-executor.fullname" . }}
             {{- end }}
             {{- range .Values.executor.additionalSecretEnvFrom }}
             - secretRef:
@@ -284,15 +279,11 @@ spec:
               value: {{ .value }}
             {{- end }}
             {{- end }}
-          {{ if (or .Values.registryConfigs (include "ra-self-hosted-executor.proxy-enabled" .) .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}}
+          {{ if (or (include "ra-self-hosted-executor.secret-envfrom-enabled" .) .Values.executor.additionalCMEnvFrom .Values.executor.additionalSecretEnvFrom .Values.crowdstrikeConfig.clientSecretRef) -}}
           envFrom:
-            {{- if .Values.registryConfigs }}
+            {{- if include "ra-self-hosted-executor.secret-envfrom-enabled" . }}
             - secretRef:
                 name: {{ include "ra-self-hosted-executor.credentials-secret-name" . }}
-            {{- end }}
-            {{- if include "ra-self-hosted-executor.proxy-enabled" . }}
-            - configMapRef:
-                name: {{ include "ra-self-hosted-executor.fullname" . }}
             {{- end }}
             {{- range .Values.executor.additionalSecretEnvFrom }}
             - secretRef:
